@@ -192,6 +192,10 @@ pub fn follow_sysroot_use_chain(
         };
         let (_id, item) = model.find_item_in_module(parent, leaf)?;
         if let ItemEnum::Use(next) = &item.inner {
+            // Defensive: `find_item_in_module` skips glob `Use` items
+            // (see `src/model.rs`), so a name lookup never lands on one.
+            // Only an intra-crate id-chain can reach a glob `Use` here;
+            // following its source would not name a single definition.
             if next.is_glob {
                 return None;
             }

@@ -739,3 +739,53 @@ fn test_api_std_reexported_module_targets_e2e() {
     .expect("api std::definitely_not_a_module should render an error string");
     assert!(out.contains("// ERROR"), "expected an error:\n{out}");
 }
+
+#[test]
+#[ignore = "requires rust-docs-json component on nightly"]
+fn test_api_std_reexported_module_spawns_no_cargo_rustdoc_e2e() {
+    if !sysroot_component_available("nightly") {
+        eprintln!("skipping: rust-docs-json component not installed");
+        return;
+    }
+
+    // Regression: module targets reached through root foreign `Use` items
+    // must not run glob expansion (which spawned failing
+    // `cargo +nightly rustdoc -p core` subprocesses).
+    for target in ["std::fmt", "std::borrow"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_cargo-brief"))
+            .args(["api", "-v", target])
+            .output()
+            .expect("spawn cargo-brief");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "api -v {target} should exit 0:\n{stderr}"
+        );
+        assert!(
+            stdout.starts_with("// crate "),
+            "api {target} should render a crate header:\n{stdout}"
+        );
+        if target == "std::fmt" {
+            assert!(
+                stdout.contains("fmt::Display"),
+                "api std::fmt should list Display:\n{stdout}"
+            );
+        } else {
+            assert!(
+                stdout.contains("Borrow"),
+                "api std::borrow should list Borrow:\n{stdout}"
+            );
+        }
+        for bad in [
+            "package ID specification",
+            "cargo rustdoc",
+            "cargo +nightly rustdoc",
+        ] {
+            assert!(
+                !stderr.contains(bad),
+                "api -v {target} stderr must not mention `{bad}`:\n{stderr}"
+            );
+        }
+    }
+}

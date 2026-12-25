@@ -6,7 +6,8 @@ chain following, ticket `261219-feat-sysroot-cross-crate-following`) and
 
 Do **not** hand-write rustdoc JSON: `rustdoc_types::Crate` deserialization
 is strict about required fields. Always regenerate with rustdoc, then copy
-the output here. Regenerate when `rustdoc-types` is bumped and the suite
+the output here. Exceptions: `mini.json` (a hand-written stub) and
+`cycle_a`/`cycle_b` (hand-edited) are described below. Regenerate when `rustdoc-types` is bumped and the suite
 fails to parse a fixture.
 
 ## Generation
@@ -45,30 +46,10 @@ built together.
 
 ### `mini.json`
 
-Source crate for sysroot unit tests (parse / alias-normalize checks).
-
-```toml
-[package]
-name = "mini"
-version = "0.1.0"
-edition = "2021"
-
-[lib]
-path = "src/lib.rs"
-```
-
-```rust
-//! Mini fixture crate for sysroot JSON tests.
-
-/// A documented unit struct.
-pub struct Widget;
-
-/// A module with one function.
-pub mod helpers {
-    /// Adds one.
-    pub fn one_plus_one() -> i32 { 2 }
-}
-```
+Hand-written 23-byte stub, `{"format_version": 61}` — not a generated
+crate. It is only used by the `find_json` / alias-normalize unit tests in
+`tests/sysroot_integration.rs`, which need a file that exists and carries
+the format version. Bump the number by hand when `rustdoc-types` moves.
 
 ### `chain_a` / `chain_b` / `chain_c`
 

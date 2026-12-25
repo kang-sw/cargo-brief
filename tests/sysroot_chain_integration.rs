@@ -176,33 +176,6 @@ fn follow_sysroot_use_chain_rejects_intermediate_cycle() {
 }
 
 #[test]
-fn follow_sysroot_use_chain_rejects_mid_chain_glob() {
-    // glob_chain_a -> glob_chain_b (Write is a glob Use there), so the
-    // first hop lands on a glob and the walk must bail at the
-    // mid-chain guard rather than following its source.
-    let primary = fixture_model("glob_chain_a");
-    let mut cache = empty_cache();
-    let (_id, item) = primary.find_item_in_module("io", "Write").unwrap();
-    let use_item = match &item.inner {
-        ItemEnum::Use(u) => u.clone(),
-        other => panic!("expected Use, got {other:?}"),
-    };
-    assert!(
-        follow_sysroot_use_chain(
-            primary.crate_name(),
-            &mut cache,
-            &fixture_dir(),
-            &use_item,
-            false
-        )
-        .is_none()
-    );
-    // glob_chain_b was loaded before the glob guard fired.
-    assert_eq!(cache.len(), 1);
-    assert!(cache.contains_key("glob_chain_b"));
-}
-
-#[test]
 fn follow_sysroot_use_chain_rejects_glob_and_bare_crate() {
     let primary = fixture_model("chain_a");
     let mut cache = empty_cache();

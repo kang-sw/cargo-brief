@@ -49,12 +49,17 @@ Committed rustdoc JSON fixtures for the sysroot chain tests
 pinned to `format_version: 61`. They are generated, not hand-written:
 regenerate with the recipe in `tests/fixtures/README.md` whenever
 `rustdoc-types` is bumped and the suite fails to parse a fixture.
-`cycle_a`/`cycle_b` are hand-edited after generation (see the README).
+Exceptions: `mini.json` is a hand-written 23-byte
+`{"format_version": 61}` stub (not a generated crate; it only exercises
+parse/normalize paths), and `cycle_a`/`cycle_b` are hand-edited after
+generation (see the README).
 `external_crates[].path` values are stripped to `""` in committed
 files — code reads only `external_crates[].name`, so the paths are
 inert; do not re-commit machine-specific absolute paths. The gated
 sysroot e2e tests additionally require the `rust-docs-json` component
-(`rustup component add rust-docs-json --toolchain nightly`).
+(`rustup component add rust-docs-json --toolchain nightly`). Those live
+sysroot e2e tests are `#[ignore]`d; run them with
+`cargo test --test sysroot_integration -- --ignored`.
 
 ## Integration test helper rules
 

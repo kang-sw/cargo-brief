@@ -188,10 +188,18 @@ Behavior to preserve:
 - **Leaf following:** leaf targets that are re-exports from another sysroot
   crate are followed through the `Use` chain to the definition in one
   invocation (hop cap 8, cycle-protected; only sources with a sysroot JSON
-  file). Other external sources still render as `pub use` lines; module
-  targets keep rendering `pub use` lines. Internal source aliases
+  file). Other external sources still render as `pub use` lines.
+  Internal source aliases
   (rust std's `alloc_crate`) are normalized to the canonical crate name
   (`alloc`) by `sysroot::normalize_use_sources`.
+- **Re-exported module traversal:** a target whose root segment is a
+  foreign `Use` (e.g. `std::vec` -> `alloc::vec`) is resolved via the local
+  sysroot JSON: one hop, then `follow_sysroot_use_chain`
+  (`resolve_sysroot_module_target`). The module wins over a same-named leaf
+  for bare module targets (`std::vec`, `std::boxed`) and renders against the
+  defining crate. Glob expansion stays disabled on this path, so no
+  `cargo rustdoc` subprocess is spawned (regression-tested by
+  `test_api_std_reexported_module_spawns_no_cargo_rustdoc_e2e`).
 - **Suppression:** crate-level docs are suppressed for sysroot targets
   (std's ~200 lines of prose re-render on every target); cross-crate
   pre-warming, accessible-path indexing, and glob expansion are disabled

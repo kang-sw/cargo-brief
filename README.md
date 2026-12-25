@@ -51,6 +51,14 @@ Global flags (`-C`, `-F`, `--no-cache`, …) must appear **before** the subcomma
 
 Run `cargo brief <subcommand> --help` for full options.
 
+### Rust sysroot crates
+
+`std`, `core`, `alloc` (and the other sysroot crates) can be targeted by name, e.g. `cargo brief api std::vec::Vec` or `cargo brief search std HashMap`. Re-exports are followed to the defining crate. This reads the pre-built JSON from the nightly toolchain; install it once with:
+
+```sh
+rustup component add rust-docs-json --toolchain nightly
+```
+
 ---
 
 ## Core Subcommands

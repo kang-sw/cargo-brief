@@ -615,25 +615,18 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                     (m, Some(r))
                 };
                 if is_module {
-                    let mut output = render::render_module_api(
+                    // Glob expansion is intentionally skipped here: this arm
+                    // only runs for sysroot targets, and expansion would spawn
+                    // `cargo rustdoc` for sysroot crates (same guard as
+                    // `render_and_expand_globs`).
+                    Some(render::render_module_api(
                         def_model,
                         Some(&def_path),
                         args,
                         None,
                         false,
                         def_reachable,
-                    );
-                    let result = expand_glob_reexports(
-                        def_model,
-                        Some(&def_path),
-                        &ctx.toolchain,
-                        ctx.manifest_path.as_deref(),
-                        &ctx.target_dir,
-                        ctx.verbose,
-                        &ctx.workspace_members,
-                    );
-                    apply_glob_expansions(&mut output, &result, !args.no_expand_glob, &args.filter);
-                    Some(output)
+                    ))
                 } else {
                     let (parent, leaf) = match def_path.rsplit_once("::") {
                         Some((p, l)) => (p, l),
@@ -673,8 +666,9 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                     // sysroot JSON (std -> alloc -> core) to the definition
                     // and render it against the defining crate's model.
                     // Any failure falls through to the plain `pub use`
-                    // rendering below. Module targets never reach here, so
-                    // they keep their `pub use` lines (leaf-only).
+                    // rendering below. Module targets that resolve through a
+                    // root foreign `Use` are handled by the arm above; only
+                    // targets that arm declines reach this leaf fallback.
                     // Invariant: attach_sysroot_if_reserved always produces
                     // `<json_dir>/<name>.json` (via find_json), so parent()
                     // recovers the JSON dir for chain following

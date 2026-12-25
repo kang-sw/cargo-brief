@@ -31,8 +31,10 @@ All notable changes to this project will be documented in this file.
 - **Sysroot cross-crate following.** `cargo brief api std::io::Write` now
   renders the trait definition in one invocation, following re-export
   chains through local `rust-docs-json` files (`std → alloc → core`) under
-  the defining crate's header. Leaf targets only; module targets keep
-  their `pub use` lines, and any chain that cannot be followed (non-sysroot
+  the defining crate's header. Re-exported module targets
+  (`std::vec`, `std::fmt`, `std::borrow`) are resolved the same way and
+  render the defining crate's module, with glob expansion disabled so no
+  `cargo rustdoc` subprocess is spawned. Any chain that cannot be followed (non-sysroot
   source, cycle, hop cap) falls back to the `pub use` line. No new flags,
   no network access, no `cargo rustdoc` invocation.
 - **Foreign leaf re-exports render a `pub use` line.** A leaf target that
