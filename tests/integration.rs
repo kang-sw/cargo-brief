@@ -5326,3 +5326,47 @@ fn test_proc_macro_code_kinds() {
         );
     }
 }
+
+#[test]
+fn test_leaf_foreign_use_renders_pub_use_line() {
+    use std::collections::HashMap;
+
+    use rustdoc_types::{Id, Item, ItemEnum, Use, Visibility};
+
+    // No fixture has a foreign-crate `pub use`, so hand-build the item:
+    // a public `Use` with no target id renders the `pub use` fallback
+    // line instead of nothing.
+    let model = fixture_model();
+    let args = default_args();
+    let use_item = |is_glob: bool| Item {
+        id: Id(999),
+        crate_id: 0,
+        name: Some("Foreign".to_string()),
+        span: None,
+        visibility: Visibility::Public,
+        docs: None,
+        links: HashMap::new(),
+        attrs: vec![],
+        deprecation: None,
+        stability: None,
+        const_stability: None,
+        inner: ItemEnum::Use(Use {
+            source: "some_crate::Foreign".to_string(),
+            name: "Foreign".to_string(),
+            id: None,
+            is_glob,
+        }),
+    };
+
+    let output = render_leaf_item(&model, &use_item(false), &Id(999), &args, None, true, None);
+    assert!(
+        output.contains("pub use some_crate::Foreign;"),
+        "foreign leaf Use should render the `pub use` line:\n{output}"
+    );
+
+    let output = render_leaf_item(&model, &use_item(true), &Id(999), &args, None, true, None);
+    assert!(
+        output.contains("pub use some_crate::Foreign::*;"),
+        "glob leaf Use should render the `pub use` glob line:\n{output}"
+    );
+}

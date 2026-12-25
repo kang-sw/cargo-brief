@@ -12,6 +12,7 @@ pub mod resolve;
 pub mod rustdoc_json;
 pub mod search;
 pub mod summary;
+pub mod sysroot;
 pub mod ts;
 
 /// Clean cached remote crate workspaces. Empty spec = all.
@@ -28,6 +29,8 @@ pub fn run_features_pipeline(
 
     if remote.crates {
         let spec = &args.crate_name;
+        let (name, _) = remote::parse_crate_spec(spec);
+        reject_remote_sysroot(&name)?;
         match remote::load_remote_feature_graph(spec)? {
             Some(graph) => return Ok(features::render_features(&graph)),
             None => {
@@ -53,6 +56,17 @@ pub fn run_features_pipeline(
         args.crate_name.clone()
     };
 
+    // `features` reads workspace Cargo.toml feature data; sysroot crates
+    // have none. Reject reserved names explicitly instead of falling
+    // through to the generic "No feature data found" error.
+    if is_reserved_name(&target) {
+        bail!(
+            "'{target}' is a sysroot crate; 'features' reads Cargo.toml feature \
+             data, which sysroot crates do not have.\n\
+             Use the JSON-driven subcommand instead: cargo brief api {target}"
+        );
+    }
+
     let graph = metadata
         .feature_graphs
         .get(&target)
@@ -71,7 +85,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use rustdoc_types::{ItemEnum, Visibility};
+use rustdoc_types::{ItemEnum, Use, Visibility};
 
 use cli::{
     ApiArgs, CodeArgs, ExamplesArgs, FilterArgs, RemoteOpts, SearchArgs, SummaryArgs, TsArgs,
@@ -109,48 +123,111 @@ struct PipelineContext {
     available_packages: LockfilePackages,
     /// Pre-computed crate header with version + features (remote api only).
     crate_header: Option<String>,
+    /// Prebuilt rustdoc JSON from the sysroot `rust-docs-json` component.
+    /// When set, the model is parsed directly from this file — no cargo
+    /// rustdoc invocation, no bincode sidecar (sysroot is read-only).
+    sysroot_json: Option<PathBuf>,
     /// Holds the remote workspace alive (TempDir drops on scope exit).
     /// Trap: underscore-prefixed field is a load-bearing TempDir keepalive —
     /// dropping it deletes the remote temp workspace.
     _workspace: Option<remote::WorkspaceDir>,
 }
 
+/// Reserved-name check that accepts Cargo-style hyphenated spellings
+/// (`std-detect`, `proc-macro`) by normalizing hyphens to underscores.
+/// `sysroot::is_reserved` itself stays exact-match. Callers keep any
+/// workspace-member comparison on the original name, so a real workspace
+/// package named `std-detect` still wins.
+fn is_reserved_name(name: &str) -> bool {
+    sysroot::is_reserved(&name.replace('-', "_"))
+}
+
+/// Attach sysroot JSON for a reserved target name that is not a workspace
+/// member. Workspace members keep priority (ticket R5): a local package
+/// named `std` never reaches the sysroot branch.
+///
+/// Discovery is eager so missing-component errors surface at resolution
+/// time rather than mid-pipeline.
+fn attach_sysroot_if_reserved(
+    package_name: &str,
+    is_workspace_member: bool,
+    toolchain: &str,
+) -> Result<Option<PathBuf>> {
+    if !is_reserved_name(package_name) || is_workspace_member {
+        return Ok(None);
+    }
+    let dir = sysroot::json_dir_for_toolchain(toolchain)?;
+    Ok(Some(sysroot::find_json(
+        &dir,
+        &package_name.replace('-', "_"),
+        Some(toolchain),
+    )?))
+}
+
 /// Generate rustdoc JSON, parse it (bincode-cached), build CrateModel, compute visibility.
 fn generate_and_parse_model(
     ctx: &PipelineContext,
 ) -> Result<(CrateModel, bool, Option<ReachableInfo>)> {
-    if ctx.verbose {
+    if ctx.verbose && ctx.sysroot_json.is_none() {
         eprintln!(
             "[cargo-brief] Running cargo rustdoc for '{}'...",
             ctx.package_name
         );
     }
-    // Trap: document_private_items MUST stay true even for remote/same-crate
-    // checks — false silently hides pub(crate) when same_crate=true.
-    let json_path = rustdoc_json::generate_rustdoc_json(
-        &ctx.package_name,
-        &ctx.toolchain,
-        ctx.manifest_path.as_deref(),
-        true, // always document private items
-        &ctx.target_dir,
-        ctx.verbose,
-        ctx.use_cache,
-    )
-    .with_context(|| format!("Failed to generate rustdoc JSON for '{}'", ctx.package_name))?;
+    // Sysroot targets parse the component's prebuilt JSON directly: no cargo
+    // rustdoc, no cache sidecar (read-only sysroot; parse cost is ~50-170ms).
+    let krate = if let Some(path) = &ctx.sysroot_json {
+        if ctx.verbose {
+            eprintln!(
+                "[cargo-brief] Parsing sysroot rustdoc JSON at '{}'...",
+                path.display()
+            );
+        }
+        let mut krate = rustdoc_json::parse_rustdoc_json(path).with_context(|| {
+            format!(
+                "Failed to parse sysroot rustdoc JSON at '{}'",
+                path.display()
+            )
+        })?;
+        // rust std spells alloc re-exports through an internal `alloc_crate`
+        // alias; render the canonical name instead.
+        sysroot::normalize_use_sources(&mut krate);
+        krate
+    } else {
+        // Trap: document_private_items MUST stay true even for remote/same-crate
+        // checks — false silently hides pub(crate) when same_crate=true.
+        let json_path = rustdoc_json::generate_rustdoc_json(
+            &ctx.package_name,
+            &ctx.toolchain,
+            ctx.manifest_path.as_deref(),
+            true, // always document private items
+            &ctx.target_dir,
+            ctx.verbose,
+            ctx.use_cache,
+        )
+        .with_context(|| format!("Failed to generate rustdoc JSON for '{}'", ctx.package_name))?;
 
-    if ctx.verbose {
-        eprintln!("[cargo-brief] Parsing rustdoc JSON...");
-    }
-    let krate = rustdoc_json::parse_rustdoc_json_cached(&json_path)
-        .with_context(|| format!("Failed to parse rustdoc JSON at '{}'", json_path.display()))?;
+        if ctx.verbose {
+            eprintln!("[cargo-brief] Parsing rustdoc JSON...");
+        }
+        rustdoc_json::parse_rustdoc_json_cached(&json_path)
+            .with_context(|| format!("Failed to parse rustdoc JSON at '{}'", json_path.display()))?
+    };
     let model = CrateModel::from_crate(krate);
 
+    // Sysroot crates are external by definition: an observer is never
+    // inside `std`, so force the external (pub-only) view regardless of
+    // `--at-package` (e.g. `--at-package std` must not flip to same-crate).
     // Trap: virtual-workspace roots yield observer_package=None in local setup
     // below -> same_crate=false, hiding pub(crate). This check normalizes
     // hyphens to underscores; render/search observer setup does not.
-    let same_crate = match &ctx.observer_package {
-        Some(obs) => obs == &ctx.package_name || obs.replace('-', "_") == model.crate_name(),
-        None => false,
+    let same_crate = if ctx.sysroot_json.is_some() {
+        false
+    } else {
+        match &ctx.observer_package {
+            Some(obs) => obs == &ctx.package_name || obs.replace('-', "_") == model.crate_name(),
+            None => false,
+        }
     };
     let reachable = if !same_crate {
         Some(compute_reachable_set(&model))
@@ -169,7 +246,16 @@ pub fn run_api_pipeline(args: &ApiArgs, remote: &RemoteOpts) -> Result<String> {
     } else {
         build_local_context_api(args)?
     };
-    run_shared_api_pipeline(&ctx, args)
+
+    // Sysroot crates ship large crate-level prose (std: ~200 lines) that
+    // re-renders on every module/leaf target — suppress it for sysroot
+    // targets, where the API surface is the value.
+    let mut args = args.clone();
+    if ctx.sysroot_json.is_some() {
+        args.filter.no_crate_docs = true;
+    }
+
+    run_shared_api_pipeline(&ctx, &args)
 }
 
 fn build_local_context_api(args: &ApiArgs) -> Result<PipelineContext> {
@@ -201,6 +287,11 @@ fn build_local_context_api(args: &ApiArgs) -> Result<PipelineContext> {
         rustdoc_json::load_lockfile_packages(args.target.manifest_path.as_deref());
 
     let is_workspace_member = metadata.workspace_packages.contains(&resolved.package_name);
+    let sysroot_json = attach_sysroot_if_reserved(
+        &resolved.package_name,
+        is_workspace_member,
+        &args.global.toolchain,
+    )?;
 
     Ok(PipelineContext {
         manifest_path: args.target.manifest_path.clone(),
@@ -214,6 +305,7 @@ fn build_local_context_api(args: &ApiArgs) -> Result<PipelineContext> {
         workspace_members: metadata.workspace_packages.into_iter().collect(),
         available_packages,
         crate_header: None,
+        sysroot_json,
         _workspace: None,
     })
 }
@@ -239,6 +331,7 @@ fn build_remote_context_api(
     };
 
     let (name, _) = remote::parse_crate_spec(actual_spec);
+    reject_remote_sysroot(&name)?;
     if args.global.verbose {
         eprintln!("[cargo-brief] Resolving workspace for '{name}'...");
     }
@@ -292,17 +385,163 @@ fn build_remote_context_api(
         workspace_members: HashSet::new(), // remote has no workspace
         available_packages,
         crate_header,
+        sysroot_json: None, // remote — sysroot crates are rejected above
         _workspace: Some(workspace),
     })
+}
+
+/// Reject `-C <reserved-name>`: sysroot crates are local-only concepts served
+/// by the `rust-docs-json` component; `--crates` fetches from crates.io.
+fn reject_remote_sysroot(name: &str) -> Result<()> {
+    if is_reserved_name(name) {
+        bail!(
+            "'{name}' is a sysroot crate provided by the local rust-docs-json \
+             component and cannot be fetched via -C (crates.io).\n\
+             Use it as a local target instead: cargo brief api {name}"
+        );
+    }
+    Ok(())
+}
+
+/// Reject sysroot targets for source-driven subcommands (`examples`, `ts`,
+/// `code`): they read crate source files, which the `rust-docs-json`
+/// component does not ship.
+fn reject_source_sysroot(
+    subcommand: &str,
+    target: &str,
+    metadata: &resolve::CargoMetadataInfo,
+) -> Result<()> {
+    if is_reserved_name(target) && !metadata.workspace_packages.iter().any(|p| p == target) {
+        bail!(
+            "'{target}' is a sysroot crate; '{subcommand}' reads crate source \
+             files, which the rust-docs-json component does not ship.\n\
+             Use the JSON-driven subcommand instead: cargo brief api {target}"
+        );
+    }
+    Ok(())
+}
+
+/// Resolve a module path through a leading root foreign `Use` in a
+/// sysroot crate, e.g. `std::vec::Vec` or `std::vec`.
+///
+/// `std` re-exports core/alloc modules (`vec`, `string`, `option`,
+/// `mem`, ...) as root `Use` items rather than local `Module` items,
+/// so `find_module` misses and the leaf fallback cannot find the
+/// parent. This mirrors `cross_crate::resolve_cross_crate_module`'s
+/// first strategy, but loads the defining crate from the local
+/// sysroot JSON via `sysroot_chain_model` instead of invoking cargo
+/// rustdoc.
+///
+/// Returns `(defining_crate, full_path_within_defining_crate, is_module)`
+/// on success; `None` on any failure (no matching root `Use`, no JSON
+/// file, unresolved path) so the caller falls through to the leaf
+/// handling. Takes exactly one leading-`Use` hop; if the landed item
+/// is itself a foreign `Use`, the walk delegates to
+/// `follow_sysroot_use_chain`, which owns the hop cap and visited set.
+/// Parsed models already have `alloc_crate::` sources rewritten to
+/// `alloc::` by `normalize_use_sources`, so no alias handling is
+/// needed here.
+fn resolve_sysroot_module_target(
+    primary: &CrateModel,
+    cache: &mut HashMap<String, (CrateModel, ReachableInfo)>,
+    json_dir: &Path,
+    module_path: &str,
+    verbose: bool,
+) -> Option<(String, String, bool)> {
+    let (first_segment, rest) = match module_path.split_once("::") {
+        Some((first, rest)) => (first, Some(rest.to_string())),
+        None => (module_path, None),
+    };
+    let primary_name = primary.crate_name().to_string();
+    let root = primary.root_module()?;
+
+    for (_id, child) in primary.module_children(root) {
+        let ItemEnum::Use(use_item) = &child.inner else {
+            continue;
+        };
+        if use_item.is_glob || !matches!(child.visibility, Visibility::Public) {
+            continue;
+        }
+        let name = child.name.as_deref().unwrap_or(&use_item.name);
+        if name != first_segment {
+            continue;
+        }
+        let (def_crate, def_rest) = match use_item.source.split_once("::") {
+            Some((c, r)) if !r.is_empty() && c != primary_name.as_str() => {
+                (c.to_string(), r.to_string())
+            }
+            _ => continue,
+        };
+        let full_path = match &rest {
+            Some(r) => format!("{def_rest}::{r}"),
+            None => def_rest.clone(),
+        };
+
+        // Scope the immutable borrow of the defining model so the
+        // cache can be mutated again for a delegated chain walk.
+        enum Landed {
+            Module,
+            Leaf(String),
+            ForeignUse(Use),
+            Miss,
+        }
+        let landed = {
+            let def_model = sysroot::sysroot_chain_model(cache, json_dir, &def_crate, verbose)?;
+            if def_model.find_module(&full_path).is_some() {
+                Landed::Module
+            } else {
+                let lookup = match full_path.rsplit_once("::") {
+                    Some((parent, leaf)) => def_model.find_item_in_module(parent, leaf),
+                    None => def_model.find_item_in_module("", &full_path),
+                };
+                match lookup {
+                    Some((_, item)) => match &item.inner {
+                        ItemEnum::Use(u) if !u.is_glob => Landed::ForeignUse(u.clone()),
+                        ItemEnum::Use(_) => Landed::Miss,
+                        _ => Landed::Leaf(full_path.clone()),
+                    },
+                    None => Landed::Miss,
+                }
+            }
+        };
+
+        match landed {
+            Landed::Module => return Some((def_crate, full_path, true)),
+            Landed::Leaf(path) => return Some((def_crate, path, false)),
+            Landed::ForeignUse(u) => {
+                // Seed the walk's visited set with the crate we
+                // landed in, not the primary crate.
+                if let Some((c, p)) =
+                    sysroot::follow_sysroot_use_chain(&def_crate, cache, json_dir, &u, verbose)
+                {
+                    return Some((c, p, false));
+                }
+            }
+            Landed::Miss => {}
+        }
+    }
+    None
 }
 
 // Trap: 5-step resolution order below is load-bearing and must not change:
 // local module -> cross-crate -> leaf -> leaf-not-found -> module-not-found.
 // Module paths always win over leaf items; cross-crate failure (>5 hops in
-// the resolver) falls through silently without a hint.
+// the resolver) falls through silently without a hint. Sysroot targets
+// take a sysroot-local variant of step 2 (resolve_sysroot_module_target)
+// before the leaf fallback instead of the cargo-rustdoc resolver.
 fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<String> {
     let (model, same_crate, reachable) = generate_and_parse_model(ctx)?;
-    let has_cross_crate = cross_crate::root_has_cross_crate_reexports(&model);
+    // Lazy, run-scoped cache of parsed sysroot chain crates, populated only
+    // when a leaf re-export chain actually references them (ticket R4).
+    // One leaf is followed per invocation and the visited set admits each
+    // crate once, so this is a parse-once guarantee rather than a
+    // cross-leaf memo. Local to this call: PipelineContext is immutable
+    // and CrateModel is not Clone.
+    let mut sysroot_chain_cache: HashMap<String, (CrateModel, ReachableInfo)> = HashMap::new();
+    // Sysroot targets skip cross-crate discovery/pre-warming (ticket R8):
+    // std's root re-exports core/alloc items that would trigger cargo rustdoc.
+    let has_cross_crate =
+        ctx.sysroot_json.is_none() && cross_crate::root_has_cross_crate_reexports(&model);
     if has_cross_crate {
         pre_warm_cross_crate_json(&model, ctx);
     }
@@ -325,14 +564,19 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                     "[cargo-brief] Module '{module_path}' not found locally, trying cross-crate resolution..."
                 );
             }
-            if let Some(resolution) = cross_crate::resolve_cross_crate_module(
-                &model,
-                module_path,
-                &ctx.toolchain,
-                ctx.manifest_path.as_deref(),
-                &ctx.target_dir,
-                ctx.verbose,
-            ) {
+            let resolution = if ctx.sysroot_json.is_none() {
+                cross_crate::resolve_cross_crate_module(
+                    &model,
+                    module_path,
+                    &ctx.toolchain,
+                    ctx.manifest_path.as_deref(),
+                    &ctx.target_dir,
+                    ctx.verbose,
+                )
+            } else {
+                None // sysroot targets stay within the sysroot JSON (ticket R8)
+            };
+            if let Some(resolution) = resolution {
                 let sub_reachable = Some(compute_reachable_set(&resolution.model));
                 let mut output = render::render_module_api(
                     &resolution.model,
@@ -353,6 +597,62 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                 );
                 apply_glob_expansions(&mut output, &result, !args.no_expand_glob, &args.filter);
                 output
+            } else if let Some(output) = (|| -> Option<String> {
+                // Sysroot targets: resolve a leading root foreign `Use`
+                // (std::vec -> alloc::vec) against the local sysroot
+                // JSON before the leaf fallback. Returns None on any
+                // failure so leaf handling runs unchanged.
+                let json_dir = ctx.sysroot_json.as_ref().and_then(|p| p.parent())?;
+                let (def_crate, def_path, is_module) = resolve_sysroot_module_target(
+                    &model,
+                    &mut sysroot_chain_cache,
+                    json_dir,
+                    module_path,
+                    ctx.verbose,
+                )?;
+                let (def_model, def_reachable) = {
+                    let (m, r) = sysroot_chain_cache.get(&def_crate)?;
+                    (m, Some(r))
+                };
+                if is_module {
+                    // Glob expansion is intentionally skipped here: this arm
+                    // only runs for sysroot targets, and expansion would spawn
+                    // `cargo rustdoc` for sysroot crates (same guard as
+                    // `render_and_expand_globs`).
+                    Some(render::render_module_api(
+                        def_model,
+                        Some(&def_path),
+                        args,
+                        None,
+                        false,
+                        def_reachable,
+                    ))
+                } else {
+                    let (parent, leaf) = match def_path.rsplit_once("::") {
+                        Some((p, l)) => (p, l),
+                        None => ("", def_path.as_str()),
+                    };
+                    let (def_id, def_item) = def_model.find_item_in_module(parent, leaf)?;
+                    // Same guard as the leaf branch below: a definition
+                    // that is not reachable in its own crate must not
+                    // render as an error; fall through to `pub use`.
+                    if let Some(info) = def_reachable
+                        && !info.reachable.contains(def_id)
+                    {
+                        return None;
+                    }
+                    Some(render::render_leaf_item(
+                        def_model,
+                        def_item,
+                        def_id,
+                        args,
+                        None,
+                        false,
+                        def_reachable,
+                    ))
+                }
+            })() {
+                output
             } else {
                 // Try leaf item resolution before falling through to error
                 let leaf_result = if let Some((parent, leaf_name)) = module_path.rsplit_once("::") {
@@ -362,19 +662,91 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
                 };
 
                 if let Some((item_id, item)) = leaf_result {
-                    render::render_leaf_item(
-                        &model,
-                        item,
-                        item_id,
-                        args,
-                        if same_crate {
-                            args.target.at_mod.as_deref()
-                        } else {
-                            None
-                        },
-                        same_crate,
-                        reachable.as_ref(),
-                    )
+                    // Sysroot leaf re-export: follow chains through local
+                    // sysroot JSON (std -> alloc -> core) to the definition
+                    // and render it against the defining crate's model.
+                    // Any failure falls through to the plain `pub use`
+                    // rendering below. Module targets that resolve through a
+                    // root foreign `Use` are handled by the arm above; only
+                    // targets that arm declines reach this leaf fallback.
+                    // Invariant: attach_sysroot_if_reserved always produces
+                    // `<json_dir>/<name>.json` (via find_json), so parent()
+                    // recovers the JSON dir for chain following
+                    // (ticket 261219 Decision 3). If that shape changes,
+                    // chain following breaks silently — update this site.
+                    // The queried `Use` itself must be reachable from the
+                    // observer position before following it (sysroot targets
+                    // force the external view, so `reachable` is `Some`);
+                    // otherwise fall through to the `pub use` fallback.
+                    let followed = if ctx.sysroot_json.is_some()
+                        && let ItemEnum::Use(u) = &item.inner
+                        && !u.is_glob
+                        && reachable
+                            .as_ref()
+                            .is_none_or(|info| info.reachable.contains(item_id))
+                        && let Some(json_dir) = ctx.sysroot_json.as_ref().and_then(|p| p.parent())
+                    {
+                        sysroot::follow_sysroot_use_chain(
+                            model.crate_name(),
+                            &mut sysroot_chain_cache,
+                            json_dir,
+                            u,
+                            ctx.verbose,
+                        )
+                        .and_then(|(def_crate, def_path)| {
+                            let (parent, leaf) = match def_path.rsplit_once("::") {
+                                Some((p, l)) => (p, l),
+                                None => ("", def_path.as_str()),
+                            };
+                            // A successful follow never returns the primary
+                            // crate (visited is seeded with it), and
+                            // sysroot_chain_model always inserts into the
+                            // cache before a hop succeeds — so the defining
+                            // model is always in the cache.
+                            let (def_model, def_reachable) = {
+                                let (m, r) = sysroot_chain_cache.get(&def_crate)?;
+                                (m, Some(r))
+                            };
+                            let (def_id, def_item) = def_model.find_item_in_module(parent, leaf)?;
+                            // `render_leaf_item` returns an ERROR string (not
+                            // `None`) when the definition is not reachable in
+                            // its own crate — e.g. defined in a private module
+                            // and only re-exported by the queried crate.
+                            // Bail here so the `pub use` fallback renders
+                            // instead of an error.
+                            if let Some(info) = def_reachable
+                                && !info.reachable.contains(def_id)
+                            {
+                                return None;
+                            }
+                            Some(render::render_leaf_item(
+                                def_model,
+                                def_item,
+                                def_id,
+                                args,
+                                None,
+                                false,
+                                def_reachable,
+                            ))
+                        })
+                    } else {
+                        None
+                    };
+                    followed.unwrap_or_else(|| {
+                        render::render_leaf_item(
+                            &model,
+                            item,
+                            item_id,
+                            args,
+                            if same_crate {
+                                args.target.at_mod.as_deref()
+                            } else {
+                                None
+                            },
+                            same_crate,
+                            reachable.as_ref(),
+                        )
+                    })
                 } else {
                     // Check if parent module exists — if so, show leaf-not-found with available items
                     let (parent_path, leaf_name) =
@@ -459,6 +831,9 @@ fn run_shared_api_pipeline(ctx: &PipelineContext, args: &ApiArgs) -> Result<Stri
 }
 
 /// Render module API + expand globs.
+///
+/// Glob expansion is a cross-crate following operation: sysroot targets skip
+/// it so no `cargo rustdoc` runs for the re-exported crates (ticket R2/R8).
 fn render_and_expand_globs(
     model: &CrateModel,
     module_path: Option<&str>,
@@ -479,6 +854,9 @@ fn render_and_expand_globs(
         same_crate,
         reachable,
     );
+    if ctx.sysroot_json.is_some() {
+        return Ok(output);
+    }
     let result = expand_glob_reexports(
         model,
         module_path,
@@ -552,6 +930,11 @@ fn build_local_context_search(args: &SearchArgs) -> Result<PipelineContext> {
 
     let available_packages = rustdoc_json::load_lockfile_packages(args.manifest_path.as_deref());
     let is_workspace_member = metadata.workspace_packages.contains(&resolved.package_name);
+    let sysroot_json = attach_sysroot_if_reserved(
+        &resolved.package_name,
+        is_workspace_member,
+        &args.global.toolchain,
+    )?;
 
     Ok(PipelineContext {
         manifest_path: args.manifest_path.clone(),
@@ -565,6 +948,7 @@ fn build_local_context_search(args: &SearchArgs) -> Result<PipelineContext> {
         workspace_members: metadata.workspace_packages.into_iter().collect(),
         available_packages,
         crate_header: None,
+        sysroot_json,
         _workspace: None,
     })
 }
@@ -574,12 +958,20 @@ fn build_remote_context_search(
     spec: &str,
     remote: &RemoteOpts,
 ) -> Result<PipelineContext> {
-    let (name, _) = remote::parse_crate_spec(spec);
+    // With -C, crate_name IS the spec. Split on "::" before the sysroot
+    // check so `core::alloc` rejects as `core` (mirrors api/summary);
+    // search ignores the module part.
+    let actual_spec = match spec.find("::") {
+        Some(idx) => &spec[..idx],
+        None => spec,
+    };
+    let (name, _) = remote::parse_crate_spec(actual_spec);
+    reject_remote_sysroot(&name)?;
     if args.global.verbose {
         eprintln!("[cargo-brief] Resolving workspace for '{name}'...");
     }
     let (workspace, _resolved_version) = remote::resolve_workspace(
-        spec,
+        actual_spec,
         remote.features.as_deref(),
         remote.no_default_features,
         remote.no_cache,
@@ -588,7 +980,7 @@ fn build_remote_context_search(
 
     // Pre-validate -F features against the crate's feature graph.
     if let Some(requested) = remote.features.as_deref() {
-        match remote::load_remote_feature_graph(spec) {
+        match remote::load_remote_feature_graph(actual_spec) {
             Ok(Some(graph)) => features::validate_requested_features(&graph, requested)?,
             Ok(None) => eprintln!(
                 "warning: feature graph unavailable for '{name}'; \
@@ -621,6 +1013,7 @@ fn build_remote_context_search(
         workspace_members: HashSet::new(),
         available_packages,
         crate_header: None,
+        sysroot_json: None, // remote — sysroot crates are rejected above
         _workspace: Some(workspace),
     })
 }
@@ -670,7 +1063,8 @@ fn run_shared_search_pipeline(ctx: &PipelineContext, args: &SearchArgs) -> Resul
     let mut output = local_output.output;
 
     // Cross-crate search: build unified index, search with accessible paths
-    if cross_crate::root_has_cross_crate_reexports(&model) {
+    // (skipped for sysroot targets — ticket R8).
+    if ctx.sysroot_json.is_none() && cross_crate::root_has_cross_crate_reexports(&model) {
         pre_warm_cross_crate_json(&model, ctx);
         if ctx.verbose {
             eprintln!("[cargo-brief] Building cross-crate accessible path index...");
@@ -763,6 +1157,7 @@ pub fn run_examples_pipeline(args: &ExamplesArgs, remote: &RemoteOpts) -> Result
         // Local path
         let metadata = resolve::load_cargo_metadata(args.manifest_path.as_deref())
             .context("Failed to load cargo metadata")?;
+        reject_source_sysroot("examples", &args.crate_name, &metadata)?;
 
         let (pkg_name, source_root) = if args.crate_name == "self" {
             let pkg = metadata.current_package.as_ref().ok_or_else(|| {
@@ -842,6 +1237,7 @@ pub fn run_ts_pipeline(args: &TsArgs, remote: &RemoteOpts) -> Result<String> {
     } else {
         let metadata = resolve::load_cargo_metadata(args.manifest_path.as_deref())
             .context("Failed to load cargo metadata")?;
+        reject_source_sysroot("ts", &args.crate_name, &metadata)?;
 
         let (_pkg_name, source_root) = if args.crate_name == "self" {
             let pkg = metadata.current_package.as_ref().ok_or_else(|| {
@@ -953,6 +1349,7 @@ pub fn run_code_pipeline(args: &CodeArgs, remote: &RemoteOpts) -> Result<String>
     } else {
         let metadata = resolve::load_cargo_metadata(args.manifest_path.as_deref())
             .context("Failed to load cargo metadata")?;
+        reject_source_sysroot("code", &resolved.target, &metadata)?;
 
         if resolved.target == "self" {
             // "self" → all workspace members
@@ -1213,6 +1610,11 @@ fn build_local_context_summary(args: &SummaryArgs) -> Result<PipelineContext> {
     let available_packages =
         rustdoc_json::load_lockfile_packages(args.target.manifest_path.as_deref());
     let is_workspace_member = metadata.workspace_packages.contains(&resolved.package_name);
+    let sysroot_json = attach_sysroot_if_reserved(
+        &resolved.package_name,
+        is_workspace_member,
+        &args.global.toolchain,
+    )?;
 
     Ok(PipelineContext {
         manifest_path: args.target.manifest_path.clone(),
@@ -1226,6 +1628,7 @@ fn build_local_context_summary(args: &SummaryArgs) -> Result<PipelineContext> {
         workspace_members: metadata.workspace_packages.into_iter().collect(),
         available_packages,
         crate_header: None,
+        sysroot_json,
         _workspace: None,
     })
 }
@@ -1249,6 +1652,7 @@ fn build_remote_context_summary(
     };
 
     let (name, _) = remote::parse_crate_spec(actual_spec);
+    reject_remote_sysroot(&name)?;
     if args.global.verbose {
         eprintln!("[cargo-brief] Resolving workspace for '{name}'...");
     }
@@ -1302,6 +1706,7 @@ fn build_remote_context_summary(
         workspace_members: HashSet::new(),
         available_packages,
         crate_header,
+        sysroot_json: None, // remote — sysroot crates are rejected above
         _workspace: Some(workspace),
     })
 }
@@ -1317,7 +1722,11 @@ fn run_shared_summary_pipeline(ctx: &PipelineContext) -> Result<String> {
     );
 
     // Cross-crate: if facade and no module scoping, build accessible-path index
-    if ctx.module_path.is_none() && cross_crate::root_has_cross_crate_reexports(&model) {
+    // (skipped for sysroot targets — ticket R8).
+    if ctx.module_path.is_none()
+        && ctx.sysroot_json.is_none()
+        && cross_crate::root_has_cross_crate_reexports(&model)
+    {
         pre_warm_cross_crate_json(&model, ctx);
         if ctx.verbose {
             eprintln!("[cargo-brief] Building cross-crate accessible path index...");
@@ -1358,6 +1767,12 @@ fn run_shared_summary_pipeline(ctx: &PipelineContext) -> Result<String> {
 /// None for every seed, and pre-warm silently skips the batch (per-crate
 /// generation is the fallback). MAX_DEPTH=8 here is independent of cross_crate's 5-hop limit.
 fn pre_warm_cross_crate_json(model: &CrateModel, ctx: &PipelineContext) {
+    // Sysroot targets never pre-warm: their JSON ships with the
+    // component. Call sites already guard on this; kept here so a
+    // future caller cannot forget (Q24 residue).
+    if ctx.sysroot_json.is_some() {
+        return;
+    }
     let mut seen = HashSet::new();
 
     // Seed: collect external crate names from the primary model.

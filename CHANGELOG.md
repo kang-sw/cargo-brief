@@ -14,10 +14,36 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- **Standard library exploration.** `cargo brief api/search/summary` now
+  accept the sysroot crates `std`, `core`, `alloc`, `test`, `proc_macro`, and
+  `std_detect` as targets, read from the `rust-docs-json` component's prebuilt
+  JSON in the toolchain sysroot. No new flags, no network access, no `cargo
+  rustdoc` invocation; workspace members named like a reserved crate keep
+  priority. Crate-level docs are suppressed for these targets (item and
+  module docs are unaffected), and rust std's internal `alloc_crate`
+  alias is normalized to `alloc` in re-export paths. Requires
+  `rustup component add rust-docs-json` (install hint is printed when
+  missing).
 - **Format-version skew warning.** When a rustdoc JSON file's
   `format_version` differs from the parser's, a warning identifying the JSON
   path is printed to stderr on both fresh parses and cached `.bin` loads
   instead of failing silently.
+- **Sysroot cross-crate following.** `cargo brief api std::io::Write` now
+  renders the trait definition in one invocation, following re-export
+  chains through local `rust-docs-json` files (`std → alloc → core`) under
+  the defining crate's header. Re-exported module targets
+  (`std::vec`, `std::fmt`, `std::borrow`) are resolved the same way and
+  render the defining crate's module, with glob expansion disabled so no
+  `cargo rustdoc` subprocess is spawned. Any chain that cannot be followed (non-sysroot
+  source, cycle, hop cap) falls back to the `pub use` line. No new flags,
+  no network access, no `cargo rustdoc` invocation.
+- **Foreign leaf re-exports render a `pub use` line.** A leaf target that
+  is a `Use` whose target lives in another crate now renders the
+  `pub use <source>;` line (or `pub use <source>::*;` for globs) instead
+  of rendering nothing.
+- **`-C crate::mod` search aligns with local search.** Remote search
+  (`-C`) splits the spec on `::` before resolving, so the module part is
+  ignored the same way local search ignores it.
 
 ## [0.12.1] - 2026-05-06
 

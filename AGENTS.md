@@ -26,7 +26,7 @@ Read at every session start, before other action:
 
 | paths | manual |
 |-------|--------|
-| `src/cli.rs`, `src/lib.rs`, `src/render.rs`, `src/cross_crate.rs`, `src/search.rs`, `src/summary.rs`, `src/remote.rs`, `src/resolve.rs`, `src/rustdoc_json.rs`, `src/lsp/` | `ai-docs/manuals/extension-recipes.md` |
+| `src/cli.rs`, `src/lib.rs`, `src/render.rs`, `src/cross_crate.rs`, `src/search.rs`, `src/summary.rs`, `src/remote.rs`, `src/resolve.rs`, `src/rustdoc_json.rs`, `src/sysroot.rs`, `src/lsp/` | `ai-docs/manuals/extension-recipes.md` |
 | `tests/`, `test_fixture/`, `test_workspace/` | `ai-docs/manuals/testing.md` |
 
 A worker reads the manual of every row whose `paths` match a file the
@@ -92,8 +92,8 @@ Auto-create one commit per logical unit. Include `## AI Context` explaining why 
 ## Project Orientation
 
 - **Repo identity.** Single-crate Rust CLI/library (cargo-brief) that extracts and renders a crate's visibility-aware API surface as pseudo-Rust documentation for AI coding agents.
-- **Project map / topology.** Entry orchestration in `src/lib.rs` and CLI dispatch in `src/main.rs` / `src/cli.rs`; core rustdoc JSON & rendering modules in `src/` (resolve, rustdoc_json, model, render, search, summary, cross_crate, remote, examples, ts, code, cfg_parse, lsp/); test fixtures in `test_fixture/` and `test_workspace/`; procedures and conventions in `ai-docs/manuals/`, external facts in `ai-docs/ref/`, release config in `ai-docs/ship/cargo-brief.md`, and archived docs in `ai-docs/.old/`.
-- **Canonical flows.** Subcommands: api, search, summary, examples, ts, code, features, clean, and `lsp {touch|stop|status|references|blast-radius|call-hierarchy}` (all pipelines take `(args, &RemoteOpts)`; `-C` targets crates.io); build/test commands live in `ai-docs/manuals/testing.md` and release steps in `ai-docs/ship/cargo-brief.md`.
+- **Project map / topology.** Entry orchestration in `src/lib.rs` and CLI dispatch in `src/main.rs` / `src/cli.rs`; core rustdoc JSON & rendering modules in `src/` (resolve, rustdoc_json, model, render, search, summary, cross_crate, remote, examples, ts, code, cfg_parse, sysroot, lsp/); test fixtures in `test_fixture/` and `test_workspace/`; procedures and conventions in `ai-docs/manuals/`, external facts in `ai-docs/ref/`, release config in `ai-docs/ship/cargo-brief.md`, and archived docs in `ai-docs/.old/`.
+- **Canonical flows.** Subcommands: api, search, summary, examples, ts, code, features, clean, and `lsp {touch|stop|status|references|blast-radius|call-hierarchy}` (all pipelines take `(args, &RemoteOpts)`; `-C` targets crates.io); sysroot targets `std`/`core`/`alloc`/`test`/`proc_macro`/`std_detect` for api/search/summary read `rust-docs-json` component JSON via `src/sysroot.rs` (see `ai-docs/manuals/extension-recipes.md` §h); build/test commands live in `ai-docs/manuals/testing.md` and release steps in `ai-docs/ship/cargo-brief.md`.
 
 ## Project Knowledge
 
