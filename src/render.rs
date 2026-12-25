@@ -1419,6 +1419,25 @@ fn render_item(
         ItemEnum::ProcMacro(pm) => {
             render_proc_macro(item, pm, indent, &vis, output);
         }
+        ItemEnum::Use(use_item) => {
+            // Leaf re-export: render the target when it resolves in this
+            // model, otherwise the `pub use` line (mirrors module-level
+            // handling — e.g. std::io::Error re-exported from alloc).
+            // Caller invariant: inputs come from find_item_in_module,
+            // which skips glob Uses, so this branch is unreachable
+            // today — kept for correctness by construction.
+            if use_item.is_glob {
+                let vis = format_visibility(&item.visibility);
+                output.push_str(&format!("{indent}{vis}use {}::*;\n", use_item.source));
+            } else if let Some(target_id) = &use_item.id
+                && let Some(target_item) = model.krate.index.get(target_id)
+            {
+                render_use(item, use_item, target_item, indent, output);
+            } else {
+                let vis = format_visibility(&item.visibility);
+                output.push_str(&format!("{indent}{vis}use {};\n", use_item.source));
+            }
+        }
         _ => {}
     }
 }

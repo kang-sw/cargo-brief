@@ -1,5 +1,5 @@
 ---
-summary: Cross-file extension checklists for flags, item types, pipelines, search members, LSP queries, remote features, and sanctioned cargo metadata exceptions
+summary: Cross-file extension checklists for flags, item types, pipelines, search members, LSP queries, remote features, sysroot targets (§h), and sanctioned cargo metadata exceptions
 ---
 
 # Extension Recipes
@@ -165,3 +165,38 @@ full-graph calls outside this list without amending the rule:
   (crate-private, in the same module) runs `cargo metadata` **without**
   `--no-deps` so external crates are visible in the packages list; results
   are cached per manifest in process.
+
+## h) Sysroot targets (`std`/`core`/`alloc` via the `rust-docs-json` component)
+
+The `api`, `search`, and `summary` pipelines accept the reserved sysroot
+crates `std`, `core`, `alloc`, `test`, `proc_macro`, and `std_detect`
+(tickets `261218-feat-std-sysroot-json`, `261219-feat-sysroot-cross-crate-following`).
+Discovery and name normalization live in `src/sysroot.rs`; `src/lib.rs`
+attaches the JSON path to `PipelineContext::sysroot_json` only when the
+target is a reserved name and *not* a workspace member, so a workspace
+package named `std` keeps priority.
+
+Behavior to preserve:
+
+- **Source of truth:** prebuilt JSON from the toolchain sysroot
+  (`rustc +<toolchain> --print sysroot` → `share/doc/rust/json/<name>.json`),
+  parsed directly — no `cargo rustdoc`, no network, no bincode sidecar
+  (the sysroot is read-only). Missing component errors with a
+  `rustup component add rust-docs-json --toolchain <toolchain>` hint.
+- **Visibility:** sysroot crates are external crates; `--at-mod` degenerates
+  to pub-only. No new visibility rules.
+- **Leaf following:** leaf targets that are re-exports from another sysroot
+  crate are followed through the `Use` chain to the definition in one
+  invocation (hop cap 8, cycle-protected; only sources with a sysroot JSON
+  file). Other external sources still render as `pub use` lines; module
+  targets keep rendering `pub use` lines. Internal source aliases
+  (rust std's `alloc_crate`) are normalized to the canonical crate name
+  (`alloc`) by `sysroot::normalize_use_sources`.
+- **Suppression:** crate-level docs are suppressed for sysroot targets
+  (std's ~200 lines of prose re-render on every target); cross-crate
+  pre-warming, accessible-path indexing, and glob expansion are disabled
+  (std re-exports core/alloc items that would otherwise trigger
+  `cargo rustdoc`).
+- **Rejections:** `--crates <sysroot-name>` (`-C`) is rejected, as are
+  `code`, `ts`, and `examples` targets, which read crate source files the
+  component does not ship; both point at `cargo brief api <name>`.

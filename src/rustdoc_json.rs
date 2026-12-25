@@ -963,7 +963,13 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("create temp dir");
         let json_path = temp_dir.path().join("current.json");
         let bin_path = json_path.with_extension("bin");
-        write_test_json(&json_path, rustdoc_types::FORMAT_VERSION, true, false, false);
+        write_test_json(
+            &json_path,
+            rustdoc_types::FORMAT_VERSION,
+            true,
+            false,
+            false,
+        );
 
         let mut cold_err = Vec::new();
         let cold = parse_rustdoc_json_cached_with_warning(&json_path, &mut cold_err)

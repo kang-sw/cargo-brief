@@ -22,7 +22,7 @@ or truncated log needs its failures/warnings inspected instead.
 
 ## Fixture workspace contracts
 
-Fixtures live in `test_fixture/` and `test_workspace/` and are themselves
+Fixture *workspaces* live in `test_fixture/` and `test_workspace/` and are themselves
 Cargo workspaces:
 
 - `manifest_path` must point to the workspace **root** `Cargo.toml`
@@ -41,6 +41,20 @@ Cargo workspaces:
   `glob-inner`, ...) and item names in `test_fixture/src/lib.rs` are string
   literals shared between `Cargo.toml` files and test assertions. Renaming
   either breaks tests at runtime.
+
+### `tests/fixtures/` (rustdoc JSON fixtures)
+
+Committed rustdoc JSON fixtures for the sysroot chain tests
+(`tests/sysroot_chain_integration.rs`, `tests/sysroot_integration.rs`),
+pinned to `format_version: 61`. They are generated, not hand-written:
+regenerate with the recipe in `tests/fixtures/README.md` whenever
+`rustdoc-types` is bumped and the suite fails to parse a fixture.
+`cycle_a`/`cycle_b` are hand-edited after generation (see the README).
+`external_crates[].path` values are stripped to `""` in committed
+files — code reads only `external_crates[].name`, so the paths are
+inert; do not re-commit machine-specific absolute paths. The gated
+sysroot e2e tests additionally require the `rust-docs-json` component
+(`rustup component add rust-docs-json --toolchain nightly`).
 
 ## Integration test helper rules
 
