@@ -18,12 +18,9 @@ Read at every session start, before other action:
 
 ### Approval Protocol
 
-- **Auto-proceed**: Bug fixes, pattern-following additions, test code, boilerplate,
-  refactoring within a single module.
-- **Ask first**: New component/protocol additions, architectural changes,
-  cross-module interface changes, anything that changes observable behavior.
-- **Always ask**: Deleting existing functionality, changing protocol/API semantics,
-  modifying persistence schema.
+- **Auto-proceed:** bug fixes, pattern-following additions, tests, boilerplate, single-module refactors.
+- **Ask first:** new components/protocols, architecture changes, cross-module interfaces, observable behavior changes.
+- **Always ask:** deleting functionality, changing protocol/API semantics, modifying persistence schema.
 
 ### Implementation Conventions
 
@@ -118,4 +115,4 @@ Auto-create one commit per logical unit. Include `## AI Context` explaining why 
      `## Project Orientation` section or the `repo` note layer; a procedure
      goes in `ai-docs/manuals/`. -->
 
-<!-- Template Version: v0053 -->
+<!-- Template Version: v0054 -->
